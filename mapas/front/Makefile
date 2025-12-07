@@ -1,12 +1,11 @@
 O5_URL ?= https://github.com/qwasa-net/o5/releases/download/b470813/o5.linux.amd64
 O5 ?= ./o5
+TERSER ?= /usr/bin/terser
+CLEANCSS ?= /usr/bin/cleancss
 
 build: build_tools www/index.html
 
-build_tools: ./node_modules/.bin $(O5)
-
-./node_modules/.bin:
-	npm install
+build_tools: $(O5) $(TERSER) $(CLEANCSS)
 
 $(O5):
 	curl --location "$(O5_URL)" -o "$(O5)"
@@ -16,13 +15,13 @@ www/index.html: www www/media src/mapas.html.template www/mapas.min.css www/mapa
 	"$(O5)" -w ./ -i src/mapas.html.template -o www/index.html
 
 www/mapas.min.js: src/mapas.js
-	./node_modules/.bin/terser \
+	"$(TERSER)" \
 	--config-file terser.json \
 	src/mapas.js \
 	--output www/mapas.min.js
 
 www/mapas.min.css: src/mapas.css
-	./node_modules/.bin/cleancss \
+	"$(CLEANCSS)" \
 	src/mapas.css \
 	--output www/mapas.min.css
 

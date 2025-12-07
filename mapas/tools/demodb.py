@@ -1,19 +1,21 @@
-"""demodb builder"""
-import sys
+"""demodb builder (Async)"""
 
-import db
-import models
-import settings
+import asyncio
+
+from db import db
+from models import Geo, Mapa, MapType, ProjectionType
+from settings import settings
 
 
-def generate_cities():
+def generate_cities() -> tuple[dict, list]:
     """Demo cities."""
     mapa_data = {
         "name": "world map (equirectangular)",
-        "w": 2160, "h": 1080,
+        "w": 2160,
+        "h": 1080,
         "path": "map-equirectangular.svg",
-        "projection": 2,
-        "type": 1
+        "projection": ProjectionType.EQUIRECTANGULAR,
+        "type": MapType.WORLDMAP,
     }
     geo_data = [
         {"name": "SPB", "lng": 30.33509, "lat": 59.93428},
@@ -22,57 +24,66 @@ def generate_cities():
         {"name": "Santiago", "lng": -70.673676, "lat": -33.447487},
         {"name": "london", "lng": -0.118092, "lat": 51.509865},
         {"name": "NY", "lng": -73.935242, "lat": 40.730610},
-        {"name": "Z", "lng": 0, "lat": 0}
+        {"name": "Z", "lng": 0, "lat": 0},
     ]
     return mapa_data, geo_data
 
 
-def generate_testscreen(W=1280, H=720, N=5):
-    """Demo points."""
+def generate_testscreen(w: int = 1280, h: int = 720, n: int = 5) -> tuple[dict, list]:
+    """Demo points grid."""
     mapa_data = {
         "name": "testscreen",
-        "w": W,
-        "h": H,
+        "w": w,
+        "h": h,
         "path": "map-testscreen.svg",
-        "projection": 1,
-        "type": 2
+        "projection": ProjectionType.SQUARE,
+        "type": MapType.CANVAS,
     }
     geo_data = []
-    for i in range(N):
-        for j in range(N):
-            geo = {
-                "name": f"{i}×{j}",
-                "lng": W / N * (i + 0.5),
-                "lat": H / N * (j + 0.5)
-            }
+    for i in range(n):
+        for j in range(n):
+            geo = {"name": f"{i}×{j}", "lng": w / n * (i + 0.5), "lat": h / n * (j + 0.5)}
             geo_data.append(geo)
     return mapa_data, geo_data
 
 
-def main():
-    """demodb builder"""
+async def create_dataset(session: object, mapa_data: dict, geo_data: list[dict]) -> None:
+    """Helper to insert a map and its points."""
+    print(f"Creating map: {mapa_data['name']}...")
 
-    dbname = (settings.get("database_url")
-              or (len(sys.argv) < 2 and sys.argv[1])
-              or "sqlite:///./db.sqlite")
+    mapa = Mapa(**mapa_data)
+    session.add(mapa)
+    await session.flush()
 
-    db.DBStorage.connect(url=dbname)
-    db.DBStorage.create_tables()
-    db.DBStorage.show_tables()
-
-    mapa_data, geo_data = generate_testscreen()
-    mapa = models.Mapa(**mapa_data)
-    db.DBStorage.save(mapa)
     for d in geo_data:
-        geo = models.Geo(name=d['name'], lat=d["lat"], lng=d["lng"], mapa=mapa)
-        db.DBStorage.save(geo)
+        geo = Geo(
+            name=d["name"],
+            lat=d["lat"],
+            lng=d["lng"],
+            mapa_id=mapa.id,
+        )
+        session.add(geo)
 
-    mapa_data, geo_data = generate_cities()
-    mapa = models.Mapa(**mapa_data)
-    db.DBStorage.save(mapa)
-    for d in geo_data:
-        geo = models.Geo(name=d['name'], lat=d["lat"], lng=d["lng"], mapa=mapa)
-        db.DBStorage.save(geo)
+    print(f"  Added {len(geo_data)} points.")
+
+
+async def main() -> None:
+    """demodb builder entry point"""
+
+    print(f"Connecting to: {settings.database_url}")
+    db.init(settings.database_url)
+
+    print("Recreating tables...")
+    await db.drop_tables()
+    await db.create_tables()
+
+    async with db.session_maker() as session:
+        m_data, g_data = generate_testscreen()
+        await create_dataset(session, m_data, g_data)
+
+        m_data, g_data = generate_cities()
+        await create_dataset(session, m_data, g_data)
+
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())

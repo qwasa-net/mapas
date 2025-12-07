@@ -3,14 +3,16 @@ https://download.geonames.org/export/dump/
 The data format is tab-delimited text in utf8 encoding.
 """
 
+import asyncio
 import sys
+from typing import TextIO
 
-import db
-import models
-import settings
+from db import db
+from models import Geo, Mapa, MapType, ProjectionType
+from settings import settings
 
 
-def read_city(infile):
+def read_city(infile: TextIO) -> list:
     """
     Read citiesXXXX.txt, put into list, sort by population.
 
@@ -40,7 +42,7 @@ def read_city(infile):
 
     cities = []
     for line in infile:
-        parts = line.split('\t')
+        parts = line.split("\t")
         cities.append(parts)
 
     # sort by population
@@ -49,7 +51,7 @@ def read_city(infile):
     return cities
 
 
-def read_country(country_file):
+def read_country(country_file: TextIO) -> dict:
     """
     Read countriesInfo.txt file, create dictionary.
 
@@ -76,72 +78,82 @@ def read_country(country_file):
 
     countries = {}
     for line in country_file:
-        if line.startswith('#'):
+        if line.startswith("#"):
             continue
-        parts = line.split('\t')
+        parts = line.split("\t")
         countries[parts[0]] = parts
 
     return countries
 
 
-def generate_geos(cities, countries):
+def generate_geos(cities: list, countries: dict) -> tuple[dict, list]:
     """
     Generate map and geo points data.
     """
 
     mapa_data = {
         "name": "world map (equirectangular)",
-        "w": 2160, "h": 1080,
+        "w": 2160,
+        "h": 1080,
         "path": "map-equirectangular.svg",
-        "projection": 2,
-        "type": 1
+        "projection": ProjectionType.EQUIRECTANGULAR,
+        "type": MapType.WORLDMAP,
     }
 
     geo_data = []
     for i, c in enumerate(cities):
-
         # add only country capitales and 500 largest cities
-
         is_capital = c[1] == countries.get(c[8], [False] * 6)[5]
         if i > 500 and not is_capital:
             continue
 
-        print(c[0], c[1], c[8], countries.get(c[8])[4], "*" if is_capital else "", c[14])
-
+        print(c[0], c[1], c[8], countries[c[8]][4], "*" if is_capital else "", c[14])
         geo = {
-            "name": "{} ({})".format(c[1], countries.get(c[8])[4]),
+            "name": "{} ({})".format(c[1], countries[c[8]][4]),
             "lng": float(c[5]),
             "lat": float(c[4]),
         }
-
         geo_data.append(geo)
 
     return mapa_data, geo_data
 
 
-def main():
-    city_file = open(sys.argv[1], 'r')
-    cities = read_city(city_file)
+async def main() -> None:
 
-    country_file = open(sys.argv[2], 'r')
-    countries = read_country(country_file)
+    if len(sys.argv) != 3:
+        print("Usage: citydb.py <citiesXXXX.txt> <countriesInfo.txt>")
+        sys.exit(1)
 
-    dbname = (settings.get("database_url")
-              or (len(sys.argv) < 2 and sys.argv[1])
-              or "sqlite:///./db.sqlite")
+    with (
+        open(sys.argv[1], "r", encoding="utf-8") as city_file,
+        open(sys.argv[2], "r", encoding="utf-8") as country_file,
+    ):
+        cities = read_city(city_file)
+        countries = read_country(country_file)
 
-    db.Storage.connect(url=dbname)
-    db.Storage.create_tables()
-    db.Storage.show_tables()
+    print(f"Database: {settings.database_url}")
+    db.init(settings.database_url)
 
-    mapa_data, geo_data = generate_geos(cities, countries)
-    mapa = models.Mapa(**mapa_data)
-    db.Storage.save(mapa)
-    for g in geo_data:
-        g.update(mapa=mapa)
-        geo = models.Geo(**g)
-        db.Storage.save(geo)
+    await db.drop_tables()
+    await db.create_tables()
+
+    async with db.session_maker() as session:
+
+        mapa_data, geo_data = generate_geos(cities, countries)
+        mapa = Mapa(**mapa_data)
+        session.add(mapa)
+        await session.flush()
+
+        for g in geo_data:
+            g.update(mapa=mapa)
+            geo = Geo(**g)
+            session.add(geo)
+
+        await session.commit()
+
+    await session.close()
+    await db.engine.dispose()
 
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())

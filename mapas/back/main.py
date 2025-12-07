@@ -1,48 +1,69 @@
 """Setup app, start server."""
-import os
 
-import fastapi
-from fastapi.staticfiles import StaticFiles
+import os
+from contextlib import asynccontextmanager
+from typing import AsyncGenerator
 
 import api
-import db
-import settings
+import uvicorn
+from db import db
+from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
+from settings import settings
 
-# create application
-mapapp = fastapi.FastAPI()
 
-# add API points
-mapapp.include_router(api.router)
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
+    """
+    Lifespan context manager.
+    Handles startup and shutdown logic.
+    """
+    db.init(settings.database_url, echo=settings.debug_sql)
+    if settings.debug:
+        await db.create_tables()
+    yield
+    if db.engine:
+        await db.engine.dispose()
 
-# add static files (in dev/test mode)
-if static_path := settings.get("serve_static"):
-    mount_path = "/" + os.path.basename(os.path.normpath(static_path))
-    mapapp.mount(mount_path, StaticFiles(directory=static_path, html=True), name="static")
 
-# handle index (in dev/test mode)
-if redirect_index := settings.get("redirect_index"):
-    mapapp.get("/")(
-        lambda: fastapi.responses.RedirectResponse(redirect_index, status_code=301)
+def create_app() -> FastAPI:
+    """Create FastAPI app instance."""
+
+    app = FastAPI(
+        title="Mapas API",
+        debug=settings.debug,
+        lifespan=lifespan,
+        docs_url="/docs" if settings.debug else None,
+        redoc_url="/redoc" if settings.debug else None,
     )
 
-# init database connection
-if database_url := settings.get("database_url"):
-    db.Storage.connect(database_url, {})
+    app.include_router(api.router)
+
+    if settings.serve_static:
+        static_path = os.path.normpath(settings.serve_static)
+        if os.path.exists(static_path):
+            app.mount("/media/", StaticFiles(directory=static_path), name="media")
+
+    return app
 
 
-def main():
-    """Start server if launched from terminal as a script"""
+app = create_app()
+
+
+def main() -> None:
+
+    if settings.debug:
+        print("settings:", settings.model_dump())
 
     uvicorn.run(
-        "main:mapapp",
-        host=settings.get("listen_host", "127.0.0.1"),
-        port=settings.get("listen_port", 8000),
-        reload=True,
-        debug=True,
-        log_level="debug",
+        "main:app",
+        host=settings.listen_host,
+        port=settings.listen_port,
+        workers=settings.debug and 1 or settings.workers,
+        reload=settings.debug,
+        log_level="debug" if settings.debug else "info",
     )
 
 
 if __name__ == "__main__":
-    import uvicorn
     main()

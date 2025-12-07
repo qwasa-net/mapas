@@ -1,83 +1,126 @@
-"""Storage (with some DB via SQLAlchemy)"""
-import random
-from typing import Dict, Optional
+"""GEO Storage (database)."""
 
-import sqlalchemy
+import random
+from typing import AsyncGenerator, Optional
 
 from models import Base, Geo
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.orm import joinedload
 
 
-class DBStorage:
-    """RDB-based storage. Note -- all main methods are class methods."""
+class Database:
+    """
+    Database storage.
+    """
 
-    engine = None
-    sess = None
-    _cache_geos_size = 0
+    def __init__(self) -> None:
+        self.engine = None
+        self.session_maker = None
 
-    def __init__(self):
-        pass
-
-    @classmethod
-    def connect(cls, url: str, args: Dict = None):
-        """Connect to DataBase"""
-        cls.engine = sqlalchemy.create_engine(url, connect_args=args or {})
-        cls.sessmaker = sqlalchemy.orm.sessionmaker(bind=cls.engine,
-                                                    autocommit=False,
-                                                    autoflush=False)
-
-    @classmethod
-    def cache_geos_size(cls):
+    def init(
+        self,
+        url: str,
+        echo: bool = False,
+        connect_args: dict = None,
+    ) -> None:
         """
-        Get size of the Geos table to fetch random element fast.
-        Should be updates every time new Geo object is added.
-        """
-        s = cls.sess or cls.sessmaker()
-        cls._cache_geos_size = s.query(Geo).count()
-
-    @classmethod
-    def get_geo(cls, geo_id: Optional[int] = None) -> Optional[Geo]:
-        """
-        Get a Geo object by id, if geo_id is `None` -- get random object.
-        Returns: Geo object or None if nothing found
+        Initialize the engine.
+        For SQLite use: 'sqlite+aiosqlite:///./test.db'
+        For Postgres use: 'postgresql+asyncpg://user:pass@localhost/db'
         """
 
-        s = cls.sess or cls.sessmaker()
+        if url.startswith("sqlite://"):
+            url = url.replace("sqlite://", "sqlite+aiosqlite://", 1)
+            if connect_args is None:
+                connect_args = {"check_same_thread": False}
 
-        if not geo_id:
-            if not cls._cache_geos_size:
-                cls.cache_geos_size()
-            if cls._cache_geos_size > 0:
-                geo_id = random.randrange(1, cls._cache_geos_size + 1)
+        self.engine = create_async_engine(
+            url,
+            echo=echo,
+            connect_args=connect_args,
+        )
 
-        geo = s.query(Geo).filter(Geo.id == geo_id).first()
+        self.session_maker = async_sessionmaker(
+            bind=self.engine,
+            class_=AsyncSession,
+            expire_on_commit=False,
+            autoflush=False,
+        )
 
-        return geo
+    async def create_tables(self) -> None:
+        """Init database tables."""
+        if self.engine is None:
+            raise RuntimeError("database not init'ed.")
+        async with self.engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+
+    async def drop_tables(self) -> None:
+        """Drop all tables."""
+        if self.engine is None:
+            raise RuntimeError("database not init'ed.")
+        async with self.engine.begin() as conn:
+            await conn.run_sync(Base.metadata.drop_all)
+
+    async def get_session(self) -> AsyncGenerator[AsyncSession, None]:
+        """Get a new session for FastAPI handlers."""
+        if self.session_maker is None:
+            raise RuntimeError("database not init'ed.")
+        async with self.session_maker() as session:
+            yield session
+
+
+db = Database()
+
+
+class GeoManager:
+    """
+    Manager for Geo objects.
+
+    NB:
+    - database is read-only
+    - object ids are sequential, starting from 1
+    """
+
+    max_id: Optional[int] = None
 
     @classmethod
-    def save(cls, obj):
+    async def get_geo(cls, session: AsyncSession, geo_id: Optional[int] = None) -> Optional[Geo]:
+        """Get a Geo object by id or random if geo_id is None."""
+        if geo_id is None:
+            count = await cls.get_geo_max_id(session)
+            if count == 0:
+                return None
+            geo_id = random.randint(1, count)
+        return await cls.get_geo_by_id(session, geo_id)
+
+    @classmethod
+    async def get_geo_by_id(cls, session: AsyncSession, geo_id: int) -> Optional[Geo]:
+        """Get a Geo object by id."""
+        stmt = select(Geo).options(joinedload(Geo.mapa)).where(Geo.id == geo_id)
+        result = await session.execute(stmt)
+        return result.scalar_one_or_none()
+
+    @classmethod
+    async def get_geo_max_id(cls, session: AsyncSession) -> int:
+        """Get maximum Geo id."""
+        if cls.max_id is None:
+            stmt = select(func.max(Geo.id))
+            result = await session.execute(stmt)
+            val = result.scalar()
+            cls.max_id = val
+        return cls.max_id or 0
+
+    @classmethod
+    async def save(cls, session: AsyncSession, obj: Base) -> Base:
         """Save DB object."""
-        s = cls.sess or cls.sessmaker()
-        s.add(obj)
-        s.commit()
+        session.add(obj)
+        await session.commit()
+        await session.refresh(obj)
+        return obj
 
     @classmethod
-    def create_tables(cls):
-        """Init database."""
-        Base.metadata.create_all(cls.engine)
-
-    @classmethod
-    def drop_tables(cls):
-        """Delete all tables from the database."""
-        Base.metadata.drop_all(cls.engine)
-
-    @classmethod
-    def show_tables(cls):
-        """Print all available tables."""
-        for tbl in cls.engine.table_names():
-            print(tbl)
-
-
-class Storage(DBStorage):
-    """
-    Currently the only available storage is DataBase.
-    """
+    async def delete(cls, session: AsyncSession, obj: Base) -> None:
+        """Delete DB object."""
+        await session.delete(obj)
+        await session.commit()

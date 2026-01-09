@@ -1,61 +1,68 @@
 """API points."""
+
 import datetime as dt
+import os
 
-import fastapi
-
-import db
 import schemas
 import settings
+from db import GeoManager, db
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.ext.asyncio import AsyncSession
 
-router = fastapi.APIRouter(prefix=settings.get("api_prefix"))
+router = APIRouter(prefix=settings.get("api_prefix", "/api"))
 
-media_base = settings.get("media_base", "media/")
+media_base = settings.get("media_base")
 
 
 @router.get("/task", response_model=schemas.Task)
-async def get_any_task():
+async def get_any_task(
+    session: AsyncSession = Depends(db.get_session),
+) -> schemas.Task:
     """
-    Get random ask from the database.
+    Get random task from the database.
     """
 
-    geo = db.Storage.get_geo(geo_id=None)  # None -- get random
+    geo = await GeoManager.get_geo(session, None)
 
     if not geo:
-        raise fastapi.HTTPException(status_code=404)
+        raise HTTPException(status_code=404, detail="No tasks available")
 
-    data = {
-        "ts": dt.datetime.now().timestamp(),
-        "id": geo.id,
-        "text": geo.name,
-        "mapa": {
-            "path": media_base + geo.mapa.path,
-            "id": geo.mapa.id,
-            "w": geo.mapa.w,
-            "h": geo.mapa.h,
-            "projection": geo.mapa.projection,
-        },
-    }
+    if geo.mapa.path and media_base:
+        geo.mapa.path = os.path.join(media_base, geo.mapa.path)
 
-    return data
+    return schemas.Task(
+        ts=int(dt.datetime.now(dt.timezone.utc).timestamp()),
+        id=geo.id,
+        text=geo.name,
+        mapa=geo.mapa,
+    )
 
 
 @router.post("/answer", response_model=schemas.Result)
-async def check_answer(answer: schemas.Answer) -> schemas.Result:
+async def check_answer(
+    answer: schemas.Answer,
+    session: AsyncSession = Depends(db.get_session),
+) -> schemas.Result:
     """
     Check the Answer.
     Fetch the geo point, calculate distance and score.
     """
 
-    geo = db.Storage.get_geo(geo_id=answer.task_id)
+    geo = await GeoManager.get_geo(session, answer.task_id)
 
     if not geo:
-        raise fastapi.HTTPException(status_code=404)
+        raise HTTPException(status_code=404, detail="Task not found")
 
     lng0, lat0 = geo.project_lnglat(answer.x, answer.y)
     distance = geo.distance(lng0, lat0)
     x, y = geo.project_xy()
 
     score = 1 if distance < 200 else 0
-    data = {"rc": 0, "score": score, "distance": distance, "x": x, "y": y}
 
-    return data
+    return schemas.Result(
+        rc=0,
+        score=score,
+        distance=distance,
+        x=x,
+        y=y,
+    )

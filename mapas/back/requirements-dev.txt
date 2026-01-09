@@ -1,0 +1,9 @@
+black
+
+isort
+
+httpx
+
+ruff
+pep8-naming
+

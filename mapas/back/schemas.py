@@ -1,31 +1,38 @@
 """pydantic schemas."""
-from typing import Optional
 
-import pydantic
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict
 
 
-class Mapa(pydantic.BaseModel):
+class BaseSchema(BaseModel):
+    """Base schema configuration."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class Mapa(BaseSchema):
     """pydantic schema for DB Map model."""
 
     id: int
     path: str
-    projection: Optional[int]
-    w: Optional[int]
-    h: Optional[int]
+    projection: int | None = None
+    w: int | None = None
+    h: int | None = None
 
 
-class Geo(pydantic.BaseModel):
+class Geo(BaseSchema):
     """pydantic schema for DB Geo model."""
 
-    id: Optional[int]
+    id: int | None = None
     name: str
     lat: float
     lng: float
-    poly: str
-    extra: str
+    poly: str | None = None
+    extra: dict[str, Any] | None = None
 
 
-class Task(pydantic.BaseModel):
+class Task(BaseSchema):
     """pydantic schema for API Task."""
 
     id: int
@@ -34,19 +41,19 @@ class Task(pydantic.BaseModel):
     mapa: Mapa
 
 
-class Answer(pydantic.BaseModel):
-    """pydantic schema for API Answer."""
+class Answer(BaseModel):
+    """pydantic schema for API Answer (Input)."""
 
     x: float
     y: float
     task_id: int
 
 
-class Result(pydantic.BaseModel):
-    """pydantic schema for API Result."""
+class Result(BaseModel):
+    """pydantic schema for API Result (Output)."""
 
     x: float
     y: float
     distance: float
-    score: Optional[int]
+    score: int | None = None
     rc: int

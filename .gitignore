@@ -1,6 +1,7 @@
 # meaningless stuff
 _kakas/
 _data/
+_keys
 
 # bytecode
 __pycache__/
@@ -22,3 +23,4 @@ node_modules/
 
 #
 mapas/front/vendor/svg-pan-zoom-master/
+mapas/front/o5
